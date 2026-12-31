@@ -17,7 +17,8 @@ NAMES = {0x8115: "golden_record", 0x8116: "golden_hearing_filters",
          0x8124: "dynamic_single", 0x812a: "spatial_type", 0x0510: "spatial_type_push",
          0x810d: "feature_status", 0x0503: "feature_push", 0x0116: "hearing_filter_query",
          0x011f: "scan_filter_query", 0x041b: "dynamic_setting", 0x0418: "eq_setting",
-         0x0403: "feature_setting", 0x041e: "spatial_source_setting"}
+         0x0403: "feature_setting", 0x041e: "spatial_source_setting",
+         0x0415: "golden_scan_write", 0x0204: "device_push"}
 def u16(b): return int.from_bytes(b, "little")
 def signed(b): return b if b < 128 else b - 256
 def need(test):
@@ -35,6 +36,7 @@ def response(coeff, fs, hz):
 def peaking_fit(c, fs):
     """Infer RBJ peaking parameters only when a forward reconstruction agrees."""
     if len(c)!=6 or fs<=0 or c[0]==0: return None
+    if c[:3] == c[3:]: return {"type":"identity","gain_db":0.0}
     a0,a1,a2,b0,b1,b2=(x/c[0] for x in c)
     try:
         cosine=-a1/(1+a2)
@@ -55,6 +57,35 @@ def peaking_fit(c, fs):
                 "normalized_coefficient_max_error":err}
     except (ValueError,ZeroDivisionError,OverflowError): return None
 
+def scan_parameters(data):
+    """Air7 Pro (064C12): 12 little-endian <Ifff> records, 6 per ear.
+    Field order validated against matching per-ear filter replies. Never infer missing bytes.
+    """
+    need(len(data)==192)
+    ears={}
+    for side,name in enumerate(("left","right")):
+        stages=[]
+        for j in range(6):
+            kind,gain,hz,q=struct.unpack_from("<Ifff",data,side*96+j*16)
+            need(kind==1 and all(math.isfinite(x) for x in (gain,hz,q)))
+            if (gain,hz,q)==(0.0,0.0,0.0):
+                stages.append({"type":"identity_slot","gain_db":0.0})
+            else:
+                need(0<hz<22050 and q>0)
+                stages.append({"type":"peaking","gain_db":gain,"center_hz":hz,"q":q})
+        ears[name]=stages
+    return ears
+
+def scan_record(p, profile):
+    need(len(p)>=3)
+    declared=u16(p[1:3])
+    if len(p)!=7+declared:
+        return {"layout":"unverified; no UID or scan coefficients inferred","declared_length":declared,"bytes_after_header":len(p)-3}
+    result={"profile":profile(p[-4:]),"scan_data_length":declared}
+    if declared==192 and p[0] in (1,3):
+        result["scan_parameters"]=scan_parameters(p[3:-4])
+    return result
+
 def decode(cmd, p, profile):
     if cmd not in NAMES: return {}
     if cmd & 0x8000:
@@ -72,23 +103,38 @@ def decode(cmd, p, profile):
                 "ears":{name:{str(f):values[side,i+1] for i,f in enumerate(FREQUENCIES)}
                         for side,name in [(1,"left"),(2,"right")]}}
     if cmd == 0x811e:
-        need(len(p)>=3)
-        declared=u16(p[1:3])
-        if len(p)!=7+declared:
-            return {"layout":"unverified; no UID or scan coefficients inferred","declared_length":declared,"bytes_after_header":len(p)-3}
-        return {"profile":profile(p[-4:]),"scan_data_length":declared}
+        return scan_record(p,profile)
+    if cmd == 0x0415:
+        if len(p)==199 and p[0] in (1,3):
+            return scan_record(p,profile)
+        return {"observed":True}
+    if cmd == 0x0204:
+        if len(p)==200 and p[:2]==b"\x0e\x03":
+            return scan_record(p[1:],profile)
+        return {"observed":True}
+    if cmd == 0x011f:
+        if len(p)==198 and u16(p[:2])==192:
+            return {"profile":profile(p[-4:]),"scan_parameters":scan_parameters(p[2:-4])}
+        return {"observed":True}
     if cmd in (0x8116,0x811f):
         scan=cmd==0x811f
         start=10 if scan else 9
-        need(len(p)>=start and p[4]==4)
+        need(len(p)>=start)
+        side=p[4]
         fs=u16(p[5:7]) if scan else 44100
         n=u16(p[7:9] if scan else p[5:7])
-        need(fs>0 and n>0 and n%12==0 and len(p)==start+4*n)
+        need(fs>0 and n>0 and len(p)==start+4*n)
+        if scan and side in (1,2):
+            # A verified Air7 Pro response carries just one ear, with a matching packet id.
+            need(n==36 and p[9]==side)
+        else:
+            need(side==4 and n%12==0)
         coeff=struct.unpack("<"+"f"*n,p[start:])
         need(all(math.isfinite(c) for c in coeff))
         ears={}
         grid=sorted(set(FREQUENCIES+EXPECTED_EQ+[round(20*1000**(i/120)) for i in range(121)]))
-        for name,c in [("left",coeff[:n//2]),("right",coeff[n//2:])]:
+        groups=[("left" if side==1 else "right",coeff)] if scan and side in (1,2) else [("left",coeff[:n//2]),("right",coeff[n//2:])]
+        for name,c in groups:
             ears[name]={"biquad_order":"a0,a1,a2,b0,b1,b2","coefficients":list(c),"stage_fits":[peaking_fit(c[i:i+6],fs) for i in range(0,len(c),6)],
                         "calculated_db":{str(f):response(c,fs,f) for f in grid}}
         return {"profile":profile(p[:4]),"sample_rate_hz":fs,"ears":ears,
@@ -220,6 +266,16 @@ def selftest():
     st=Stream()
     assert not list(st.feed(sl(1,0,message[:6])))
     assert list(st.feed(sl(3,1,message[6:])))[0][0]==0x812c
+    uid=bytes([1,2,3,4])
+    raw=struct.pack("<Ifff",1,1.5,1000.0,2.0)*11+struct.pack("<Ifff",1,0,0,0)
+    assert decode(0x011f,b"\xc0\x00"+raw+uid,lambda _:"test")["scan_parameters"]["right"][-1]["type"]=="identity_slot"
+    assert decode(0x0415,b"\x03\xc0\x00"+raw+uid,lambda _:"test")["scan_parameters"]["left"][0]["center_hz"]==1000.0
+    assert "scan_parameters" not in decode(0x811e,b"\0\x03\xc0\x00"+raw[:-1],lambda _:"test")
+    for side,name in [(1,"left"),(2,"right")]:
+        p=b"\0"+uid+bytes([side])+struct.pack("<HH",44100,36)+bytes([side])+struct.pack("<36f",*([1,0,0,1,0,0]*6))
+        result=decode(0x811f,p,lambda _:"test")
+        assert list(result["ears"])==[name]
+        assert result["ears"][name]["calculated_db"]["1000"]==0.0
     print("Self-test passed (synthetic frames only).")
 
 if __name__=="__main__":
