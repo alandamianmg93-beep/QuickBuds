@@ -224,14 +224,20 @@ def selftest():
 
 if __name__=="__main__":
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("input",nargs="?",type=Path); ap.add_argument("--tsv",action="store_true")
+    ap.add_argument("input",nargs="?",type=Path)
+    mode=ap.add_mutually_exclusive_group()
+    mode.add_argument("--tsv",action="store_true"); mode.add_argument("--hci",action="store_true")
     ap.add_argument("-o","--output",type=Path); ap.add_argument("--self-test",action="store_true")
     a=ap.parse_args()
     if a.self_test: selftest()
     else:
         if not a.input or not a.output: ap.error("input and --output required")
         if a.input.resolve()==a.output.resolve(): ap.error("input must differ from output")
-        with a.input.open(errors="replace") as f: result=inspect(f,a.tsv)
+        if a.hci:
+            from hci_input import rfcomm_rows
+            result=inspect(rfcomm_rows(a.input),True)
+        else:
+            with a.input.open(errors="replace") as f: result=inspect(f,a.tsv)
         if not result["events"]: ap.error("no valid packets found; no report written")
         with a.output.open("x") as f: json.dump(result,f,indent=2,allow_nan=False)
         print(f"{len(result['events'])} frames; {a.output}")
