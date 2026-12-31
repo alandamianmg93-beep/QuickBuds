@@ -32,6 +32,29 @@ def response(coeff, fs, hz):
         gain += 20 * math.log10(b/a)
     return round(gain, 6) if math.isfinite(gain) else None
 
+def peaking_fit(c, fs):
+    """Infer RBJ peaking parameters only when a forward reconstruction agrees."""
+    if len(c)!=6 or fs<=0 or c[0]==0: return None
+    a0,a1,a2,b0,b1,b2=(x/c[0] for x in c)
+    try:
+        cosine=-a1/(1+a2)
+        if not -1<cosine<1 or not 0<1-a2: return None
+        w=math.acos(cosine)
+        A=math.sqrt((b0-b2)/(1-a2))
+        alpha=A*(1-a2)/(1+a2)
+        Q=math.sin(w)/(2*alpha)
+        if not (A>0 and Q>0 and math.isfinite(Q)): return None
+        norm=1+alpha/A
+        predicted=[1, -2*cosine/norm, (1-alpha/A)/norm,
+                   (1+alpha*A)/norm, -2*cosine/norm, (1-alpha*A)/norm]
+        actual=[a0,a1,a2,b0,b1,b2]
+        err=max(abs(x-y) for x,y in zip(actual,predicted))
+        if err>1e-6: return None
+        return {"type":"peaking (RBJ fit)","center_hz":round(w*fs/(2*math.pi),4),
+                "gain_db":round(40*math.log10(A),5),"q":round(Q,6),
+                "normalized_coefficient_max_error":err}
+    except (ValueError,ZeroDivisionError,OverflowError): return None
+
 def decode(cmd, p, profile):
     if cmd not in NAMES: return {}
     if cmd & 0x8000:
@@ -49,8 +72,11 @@ def decode(cmd, p, profile):
                 "ears":{name:{str(f):values[side,i+1] for i,f in enumerate(FREQUENCIES)}
                         for side,name in [(1,"left"),(2,"right")]}}
     if cmd == 0x811e:
-        need(len(p)>=7 and len(p)==7+u16(p[1:3]))
-        return {"profile":profile(p[-4:]),"scan_data_length":u16(p[1:3])}
+        need(len(p)>=3)
+        declared=u16(p[1:3])
+        if len(p)!=7+declared:
+            return {"layout":"unverified; no UID or scan coefficients inferred","declared_length":declared,"bytes_after_header":len(p)-3}
+        return {"profile":profile(p[-4:]),"scan_data_length":declared}
     if cmd in (0x8116,0x811f):
         scan=cmd==0x811f
         start=10 if scan else 9
@@ -61,9 +87,9 @@ def decode(cmd, p, profile):
         coeff=struct.unpack("<"+"f"*n,p[start:])
         need(all(math.isfinite(c) for c in coeff))
         ears={}
-        grid=sorted(set(FREQUENCIES+[round(20*1000**(i/120)) for i in range(121)]))
+        grid=sorted(set(FREQUENCIES+EXPECTED_EQ+[round(20*1000**(i/120)) for i in range(121)]))
         for name,c in [("left",coeff[:n//2]),("right",coeff[n//2:])]:
-            ears[name]={"biquad_order":"a0,a1,a2,b0,b1,b2","coefficients":list(c),
+            ears[name]={"biquad_order":"a0,a1,a2,b0,b1,b2","coefficients":list(c),"stage_fits":[peaking_fit(c[i:i+6],fs) for i in range(0,len(c),6)],
                         "calculated_db":{str(f):response(c,fs,f) for f in grid}}
         return {"profile":profile(p[:4]),"sample_rate_hz":fs,"ears":ears,
                 "enhance_type":None if scan else p[8],
