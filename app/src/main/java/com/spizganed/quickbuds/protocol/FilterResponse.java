@@ -40,6 +40,36 @@ public final class FilterResponse {
         return new FilterResponse(db, Math.toDegrees(phase), delay * 1000 / fs);
     }
 
+    /** Parameters derived only when the normalised coefficients match an RBJ peaking EQ. */
+    public static final class Peak {
+        public final double hz, gainDb, q;
+        private Peak(double hz, double gainDb, double q) {
+            this.hz = hz; this.gainDb = gainDb; this.q = q;
+        }
+    }
+
+    public static Peak fitPeaking(float[] input, int offset, int fs) {
+        if (input == null || offset < 0 || offset > input.length - 6 || fs <= 0) return null;
+        double a0 = input[offset];
+        if (a0 == 0 || !Double.isFinite(a0)) return null;
+        double[] c = new double[6];
+        for (int i = 0; i < 6; i++) {
+            c[i] = input[offset+i] / a0;
+            if (!Double.isFinite(c[i])) return null;
+        }
+        double cosine = -c[1] / (1+c[2]);
+        if (!(cosine > -1 && cosine < 1 && 1-c[2] > 0)) return null;
+        double w = Math.acos(cosine), A = Math.sqrt((c[3]-c[5])/(1-c[2]));
+        double alpha = A*(1-c[2])/(1+c[2]), q = Math.sin(w)/(2*alpha);
+        if (!(A > 0 && q > 0 && Double.isFinite(q))) return null;
+        double norm = 1+alpha/A;
+        double[] predicted = {1, -2*cosine/norm, (1-alpha/A)/norm,
+                (1+alpha*A)/norm, -2*cosine/norm, (1-alpha*A)/norm};
+        for (int i = 0; i < 6; i++)
+            if (!Double.isFinite(predicted[i]) || Math.abs(c[i]-predicted[i]) > 1e-6) return null;
+        return new Peak(w*fs/(2*Math.PI), 40*Math.log10(A), q);
+    }
+
     /** A snapshot for one ear. A missing expected scan cannot be treated as a zero-dB filter. */
     public static final class Ear {
         private final float[] hearing, scan;
@@ -51,6 +81,12 @@ public final class FilterResponse {
             this.scan = scan == null ? null : scan.clone();
             this.scanRate = scanRate;
             this.needsScan = needsScan || scan != null;
+        }
+
+        public Peak[] hearingPeaks() {
+            Peak[] stages = new Peak[hearing.length / 6];
+            for (int i=0; i<stages.length; i++) stages[i]=fitPeaking(hearing,i*6,44100);
+            return stages;
         }
 
         public FilterResponse hearing(int hz) { return at(hearing, 44100, hz); }

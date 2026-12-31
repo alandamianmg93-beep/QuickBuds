@@ -41,6 +41,7 @@ class GoldenSoundActivity : Activity(), BudsConnectionManager.Listener {
     private lateinit var details: SoundDetails
     private var ears: Pair<FilterResponse.Ear, FilterResponse.Ear>? = null
     private var showScan = false
+    private var freshScanUid: Int? = null
     /** The ear the radar shows: 0 left, 1 right (one ear at a time reads better). */
     private var ear = 0
     /** Filters per record uid, read from the buds for the graph: hearing (left, right), ear scan (fs, left, right). */
@@ -122,6 +123,7 @@ class GoldenSoundActivity : Activity(), BudsConnectionManager.Listener {
     private fun clearCurves() {
         hearingCurves.clear()
         scanCurves.clear()
+        freshScanUid = null
         ears = null
     }
 
@@ -141,7 +143,7 @@ class GoldenSoundActivity : Activity(), BudsConnectionManager.Listener {
         if (!hearingCurves.containsKey(r.uid)) {
             ops.add(GoldenOps.filter(r.uid, r.values))
         }
-        if (r.scan.isNotEmpty() && !scanCurves.containsKey(r.uid)) {
+        if (freshScanUid == r.uid && r.scan.isNotEmpty() && !scanCurves.containsKey(r.uid)) {
             ops.add(GoldenOps.scanFilter(r.uid, r.scan))
         }
         if (ops.isEmpty()) { paintRadar(); return }
@@ -152,7 +154,7 @@ class GoldenSoundActivity : Activity(), BudsConnectionManager.Listener {
     private fun paintRadar() {
         val h = hearingCurves[activeUid]
         val s = scanCurves[activeUid]
-        showScan = s != null || GoldenSound.records(this).any { it.uid == activeUid && it.scan.isNotEmpty() }
+        showScan = s != null || ModelCatalog.profile(this).id == "064C12" || GoldenSound.records(this).any { it.uid == activeUid && it.scan.isNotEmpty() }
         ears = h?.let {
             FilterResponse.Ear(it.first, s?.second, s?.first ?: 0, showScan) to
                 FilterResponse.Ear(it.second, s?.third, s?.first ?: 0, showScan)
@@ -223,7 +225,7 @@ class GoldenSoundActivity : Activity(), BudsConnectionManager.Listener {
                         GoldenSound.delete(this, r.uid)
                         paintList()
                     }
-                }) { apply(r) }
+                }) { if (r.uid != activeUid) apply(r) }
             row.findViewWithTag<TextView>(SettingRowFactory.TITLE_TAG).text = r.name
             SettingRowFactory.select(row, r.uid == activeUid, animate = false)
             SettingRowFactory.addSplit(list, row)
@@ -285,7 +287,11 @@ class GoldenSoundActivity : Activity(), BudsConnectionManager.Listener {
 
     override fun onGoldenActiveScan(uid: Int, data: ByteArray) {
         val r = GoldenSound.records(this).firstOrNull { it.uid == uid } ?: return
-        if (r.scan.contentEquals(data)) return
+        freshScanUid = uid
+        if (r.scan.contentEquals(data)) {
+            if (uid == activeUid) radar.post { requestCurves() }
+            return
+        }
         scanCurves.remove(uid)
         GoldenSound.put(this, GoldenSound.Record(r.uid, r.name, r.values, data, r.descId))
         if (uid == activeUid) {

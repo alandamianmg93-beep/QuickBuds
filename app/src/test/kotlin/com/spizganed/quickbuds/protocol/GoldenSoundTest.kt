@@ -11,6 +11,22 @@ class GoldenSoundTest {
 
     private fun gain(g: Float) = floatArrayOf(1f, 0f, 0f, g, 0f, 0f)
 
+    @Test fun fitPeakingOnlyFromMatchingCoefficients() {
+        val w = 2 * Math.PI * 1000 / 44100
+        val a = Math.pow(10.0, 2.0 / 40)
+        val alpha = Math.sin(w) / (2 * 0.707)
+        val n = 1 + alpha / a
+        val coeff = doubleArrayOf(1.0, -2*Math.cos(w)/n, (1-alpha/a)/n,
+            (1+alpha*a)/n, -2*Math.cos(w)/n, (1-alpha*a)/n).map { it.toFloat() }.toFloatArray()
+        val peak = FilterResponse.fitPeaking(coeff, 0, 44100)!!
+        assertEquals(1000.0, peak.hz, 0.1)
+        assertEquals(2.0, peak.gainDb, 0.001)
+        assertEquals(0.707, peak.q, 0.001)
+        assertNull(FilterResponse.fitPeaking(gain(2f), 0, 44100))
+        assertNull(FilterResponse.fitPeaking(floatArrayOf(0f,0f,0f,0f,0f,0f), 0, 44100))
+        assertNull(FilterResponse.Ear(coeff, null, 0, true).total(1000))
+    }
+
     @Test fun signedGainSurvivesRadarClipping() {
         val boost = GoldenSound.bands(gain(4f), null, 0, false)
         val cut = GoldenSound.bands(gain(0.25f), null, 0, false)

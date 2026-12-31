@@ -21,8 +21,6 @@ import java.util.Locale
 internal class SoundDetails(private val context: Activity, private val refresh: () -> Unit) {
     val files = SoundFiles(context, refresh)
     private var hz = 1000
-    private var estimates = false
-    private var allSteps = false
     private val expanded = mutableSetOf<Int>()
     private fun dp(v: Float) = ThemeRes.dp(context, v)
     private fun label(id: Int) = context.getString(id)
@@ -110,8 +108,12 @@ internal class SoundDetails(private val context: Activity, private val refresh: 
     }
 
     private fun profile(pair: Pair<FilterResponse.Ear, FilterResponse.Ear>) {
-        val left = pair.first.total(hz)
-        val right = pair.second.total(hz)
+        val leftTotal = pair.first.total(hz)
+        val rightTotal = pair.second.total(hz)
+        val partial = leftTotal == null || rightTotal == null
+        val left = if (partial) pair.first.hearing(hz) else leftTotal
+        val right = if (partial) pair.second.hearing(hz) else rightTotal
+        if (partial) line(label(R.string.sound_test) + " · " + label(R.string.sound_total) + " —")
         fun delay(ms: Double?) = if (ms == null) "—" else String.format(locale, "%+.3f", ms)
         action("↔  $hz Hz   ·   20 – 20000 Hz", ::chooseHz)
         line(label(R.string.sound_phase))
@@ -197,6 +199,14 @@ internal class SoundDetails(private val context: Activity, private val refresh: 
                 else row(band.hz.toString(), db(band.total))
             }
             line(label(R.string.sound_gain_note))
+            if (scan && bands.any { it.total == null }) line(label(R.string.sound_scan) + " · " + label(R.string.sound_no_filters))
+            line(label(R.string.sound_test) + " · PEQ (≈)", true)
+            row("#", "Hz", "dB", "Q")
+            val stageEar = if (ear == 0) ears.first else ears.second
+            for ((index, stage) in stageEar.hearingPeaks().withIndex()) {
+                if (stage == null) row((index+1).toString(), "—", "—", "—")
+                else row((index+1).toString(), String.format(locale, "%.1f", stage.hz), db(stage.gainDb), String.format(locale, "%.3f", stage.q))
+            }
             profile(ears)
         }
         comparison(R.string.row_golden_title)
@@ -225,30 +235,6 @@ internal class SoundDetails(private val context: Activity, private val refresh: 
                 })
             }
             line(label(R.string.sound_dynamic_note))
-            if (model.id == "064C12" && states[Feature.BASSWAVE] == 1 && levels != null && levels.any { it != null }) {
-                action((if (estimates) "−  " else "+  ") + label(R.string.sound_estimate)) {
-                    estimates = !estimates
-                    refresh()
-                }
-                if (estimates) {
-                    line(label(R.string.sound_estimate_note))
-                    fun range(n: Int?): String {
-                        if (n == null || n !in -5..5) return "—"
-                        if (n == 0) return db(0.0)
-                        return db(minOf(1.2 * n, 1.7 * n)) + " … " + db(maxOf(1.2 * n, 1.7 * n))
-                    }
-                    for ((i, center) in listOf(100, 3000, 5400).withIndex()) {
-                        line("≈ $center Hz   ·   " + range(levels.getOrNull(i)) + " dB")
-                    }
-                    action((if (allSteps) "−  " else "+  ") + "−5 … +5   ·   ≈ Δ dB") {
-                        allSteps = !allSteps
-                        refresh()
-                    }
-                    if (allSteps) for (n in -5..5) {
-                        line((if (n > 0) "+$n" else n.toString()) + "   →   ≈ " + range(n) + " dB")
-                    }
-                }
-            }
             comparison(R.string.sound_dynamic)
         }
     }
