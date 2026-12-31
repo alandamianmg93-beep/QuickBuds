@@ -9,7 +9,7 @@ import struct
 from pathlib import Path
 
 FREQUENCIES = [80, 250, 1200, 2400, 4800, 10000]
-EXPECTED_EQ = [62, 250, 1000, 4000, 5000, 16000]  # user observation, not a device default
+EXPECTED_EQ = [62, 250, 1000, 4000, 8000, 16000]  # verified Air7 Pro capture
 NAMES = {0x8115: "golden_record", 0x8116: "golden_hearing_filters",
          0x811e: "golden_scan_record", 0x811f: "golden_scan_filters",
          0x810f: "eq_selected", 0x8122: "eq_presets", 0x0506: "eq_presets_push",
@@ -80,7 +80,7 @@ def decode(cmd, p, profile):
             b=[{"hz":u16(p[i:i+2]),"gain_db":signed(p[i+2])}
                for i in range(6+k,end,3)]
             presets.append({"id":idx,"selected":bool(selected),"min":signed(lo),"max":signed(hi),
-                            "bands":b,"matches_observed_5khz_layout":[x["hz"] for x in b]==EXPECTED_EQ})
+                            "bands":b,"matches_verified_air7pro_layout":[x["hz"] for x in b]==EXPECTED_EQ})
             p=p[end:]
         need(not p)
         return {"presets":presets}
